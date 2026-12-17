@@ -1,0 +1,12 @@
+-r requirements-api.txt
+-r requirements-monitor.txt
+kaggle>=1.6
+boruta>=0.4.3
+optuna>=4.0
+mlflow>=2.16
+dvc>=3.50
+matplotlib>=3.9
+pyyaml>=6.0
+pytest>=8.0
+ruff>=0.6
+pytest-cov>=5.0

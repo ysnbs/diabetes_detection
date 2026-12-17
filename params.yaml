@@ -1,0 +1,35 @@
+seed: 42
+
+data:
+  kaggle_dataset: uciml/pima-indians-diabetes-database
+  raw_path: data/raw/diabetes.csv
+  train_path: data/processed/train.csv
+  test_path: data/processed/test.csv
+  target: Outcome
+  test_size: 0.2
+
+features:
+  mi_top_k: 5            # always keep the top-k features by mutual information
+  boruta_max_iter: 100
+
+model_selection:
+  cv_folds: 5
+  candidates: [logreg, random_forest, xgboost, lightgbm]
+
+tuning:
+  n_trials: 50
+
+evaluate:
+  gate_tolerance: 0.02   # new model may be at most this much worse (ROC-AUC) than the champion
+
+mlflow:
+  tracking_uri: sqlite:///mlflow.db
+  model_name: diabetes-model
+
+monitoring:
+  window_size: 100            # latest N requests compared with training data
+  interval_seconds: 30
+  data_drift_threshold: 0.3   # share of drifted features
+  p_value_threshold: 0.05     # KS (features) and Z-test (labels/predictions): drift if p < this
+  min_recall: 0.6
+  alert_cooldown_seconds: 3600
