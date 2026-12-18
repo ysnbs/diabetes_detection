@@ -1,0 +1,52 @@
+stages:
+  download:
+    cmd: python -m src.download
+    deps: [src/download.py]
+    params: [data.kaggle_dataset]
+    outs: [data/raw/diabetes.csv]
+
+  clean:
+    cmd: python -m src.clean
+    deps: [src/clean.py, src/preprocess.py, data/raw/diabetes.csv]
+    params: [seed, data]
+    outs: [data/processed/train.csv, data/processed/test.csv, models/imputer.json]
+
+  features:
+    cmd: python -m src.features
+    deps: [src/features.py, src/preprocess.py, data/processed/train.csv]
+    params: [seed, features]
+    outs:
+      - models/selected_features.json
+      - reports/mi_scores.csv
+      - reports/boruta.csv
+      - reports/mi_scores.png
+
+  select_model:
+    cmd: python -m src.select_model
+    deps: [src/select_model.py, src/models.py, src/data.py, src/preprocess.py,
+           data/processed/train.csv, models/selected_features.json]
+    params: [seed, model_selection, mlflow]
+    outs: [reports/best_model.json]
+    metrics:
+      - reports/model_comparison.csv:
+          cache: false
+
+  tune:
+    cmd: python -m src.tune
+    deps: [src/tune.py, src/models.py, src/data.py, src/preprocess.py,
+           data/processed/train.csv, models/selected_features.json, models/imputer.json,
+           reports/best_model.json]
+    params: [seed, model_selection, tuning, mlflow]
+    outs: [models/model.joblib, reports/best_params.json]
+
+  evaluate:
+    cmd: python -m src.evaluate
+    deps: [src/evaluate.py, src/data.py, src/preprocess.py, data/processed/test.csv,
+           models/model.joblib, models/selected_features.json, reports/best_params.json]
+    params: [evaluate, mlflow]
+    outs: [data/processed/reference.csv]
+    metrics:
+      - reports/metrics.json:
+          cache: false
+    plots:
+      - reports/evaluation.png
