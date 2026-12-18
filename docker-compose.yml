@@ -1,0 +1,68 @@
+# Security defaults for every service: no extra Linux capabilities, no privilege escalation,
+# read-only root filesystem where possible, and CPU/memory limits.
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *hardening
+    image: ${API_IMAGE:-diabetes-api:local}
+    build: .
+    user: "1000:1000"
+    read_only: true
+    tmpfs: [/tmp]
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: [prediction-logs:/app/logs]
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+        reservations: {cpus: "0.25", memory: 256M}
+
+  drift-service:
+    <<: *hardening
+    image: ${DRIFT_IMAGE:-drift-service:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.monitor
+    user: "1000:1000"
+    read_only: true
+    tmpfs: [/tmp]
+    ports: ["127.0.0.1:8001:8001"]
+    env_file: [{path: .env, required: false}]
+    volumes:
+      - prediction-logs:/app/logs:ro
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 1G}
+        reservations: {cpus: "0.25", memory: 256M}
+
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M}
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:12.1.0
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:?set ALERT_WEBHOOK_TOKEN in .env}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 512M}
+
+volumes:
+  prediction-logs:   # named volume: inherits uid 1000 ownership from the image

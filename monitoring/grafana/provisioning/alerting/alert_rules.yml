@@ -1,0 +1,191 @@
+# Grafana alert rules (JSON is valid YAML). Thresholds mirror params.yaml -> monitoring
+{
+  "apiVersion": 1,
+  "groups": [
+    {
+      "orgId": 1,
+      "name": "model-monitoring",
+      "folder": "MLOps",
+      "interval": "1m",
+      "rules": [
+        {
+          "uid": "data-drift",
+          "title": "Data drift detected",
+          "condition": "C",
+          "for": "1m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "labels": {
+            "severity": "critical",
+            "action": "retrain"
+          },
+          "annotations": {
+            "summary": "More than 30% of input features have drifted from the training data"
+          },
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "expr": "data_drift_share",
+                "instant": true
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "reduce",
+                "expression": "A",
+                "reducer": "last"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "B",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0.3
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "label-drift",
+          "title": "Label drift detected",
+          "condition": "C",
+          "for": "1m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "labels": {
+            "severity": "critical",
+            "action": "retrain"
+          },
+          "annotations": {
+            "summary": "The distribution of true labels changed compared with training"
+          },
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "expr": "label_drift_detected",
+                "instant": true
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "reduce",
+                "expression": "A",
+                "reducer": "last"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "B",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "gt",
+                      "params": [
+                        0.5
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "uid": "low-recall",
+          "title": "Live recall too low",
+          "condition": "C",
+          "for": "1m",
+          "noDataState": "OK",
+          "execErrState": "OK",
+          "labels": {
+            "severity": "critical",
+            "action": "retrain"
+          },
+          "annotations": {
+            "summary": "Live recall (from feedback) dropped below 0.6"
+          },
+          "data": [
+            {
+              "refId": "A",
+              "relativeTimeRange": {
+                "from": 300,
+                "to": 0
+              },
+              "datasourceUid": "prometheus",
+              "model": {
+                "refId": "A",
+                "expr": "model_recall_live",
+                "instant": true
+              }
+            },
+            {
+              "refId": "B",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "B",
+                "type": "reduce",
+                "expression": "A",
+                "reducer": "last"
+              }
+            },
+            {
+              "refId": "C",
+              "datasourceUid": "__expr__",
+              "model": {
+                "refId": "C",
+                "type": "threshold",
+                "expression": "B",
+                "conditions": [
+                  {
+                    "evaluator": {
+                      "type": "lt",
+                      "params": [
+                        0.6
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
