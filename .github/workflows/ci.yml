@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Lint
+        run: ruff check .
+      - name: Tests (synthetic data, no Kaggle key needed)
+        run: pytest -q --cov=src --cov=api --cov=monitoring --cov-report=term-missing
+
+  security:
+    # Trivy: known CVEs in dependencies, committed secrets, and misconfigurations in
+    # Dockerfiles, docker-compose, k8s manifests and workflows. Accepted findings: .trivyignore
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy repo scan (vulnerabilities, secrets, misconfigurations)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,secret,misconfig
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+  docker:
+    needs: [test, security]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Create dummy model so the image can build
+        run: |
+          pip install pandas numpy scikit-learn joblib pyyaml
+          python scripts/make_dummy_artifacts.py
+      - uses: docker/setup-buildx-action@v3
+      - name: Build API image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: diabetes-api:ci
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+      - name: Build monitoring image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.monitor
+          load: true
+          tags: drift-service:ci
+          cache-from: type=gha,scope=monitor
+          cache-to: type=gha,mode=max,scope=monitor
+      - name: Trivy scan of the API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: diabetes-api:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Trivy scan of the drift-service image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: drift-service:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Smoke test the API container
+        run: |
+          docker run -d -p 8000:8000 --name api diabetes-api:ci
+          sleep 8
+          curl -sf localhost:8000/health
+          curl -sf -X POST localhost:8000/predict -H "Content-Type: application/json" \
+            -d '{"Pregnancies":2,"Glucose":138,"BloodPressure":62,"SkinThickness":35,"Insulin":0,"BMI":33.6,"DiabetesPedigreeFunction":0.127,"Age":47}'

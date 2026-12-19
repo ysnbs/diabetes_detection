@@ -14,6 +14,7 @@ from sklearn.model_selection import cross_val_score  # noqa: E402
 from src.data import load_training  # noqa: E402
 from src.models import build_model, search_space  # noqa: E402
 from src.preprocess import load_json, load_params, save_json  # noqa: E402
+from src.tracking import setup_mlflow  # noqa: E402
 
 
 def log_model(name: str, model, registered_name: str) -> None:
@@ -37,8 +38,7 @@ def main():
     name = load_json("reports/best_model.json")["model"]
     X, y, pos_weight, cv = load_training(params)
 
-    mlflow.set_tracking_uri(params["mlflow"]["tracking_uri"])
-    mlflow.set_experiment("tuning")
+    setup_mlflow(params, "tuning")
 
     with mlflow.start_run(run_name=f"optuna-{name}") as parent:
 

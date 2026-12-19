@@ -73,7 +73,8 @@ def main():
 
     # Log test metrics to the tuning run
     mlflow.set_tracking_uri(params["mlflow"]["tracking_uri"])
-    run_id = load_json("reports/best_params.json")["mlflow_run_id"]
+    best = load_json("reports/best_params.json")
+    run_id = best["mlflow_run_id"]
     with mlflow.start_run(run_id=run_id):
         mlflow.log_metrics({f"test_{k}": v for k, v in metrics.items()})
         mlflow.log_artifact("reports/evaluation.png")
@@ -94,7 +95,7 @@ def main():
     name = params["mlflow"]["model_name"]
     (version,) = client.search_model_versions(f"name='{name}' and run_id='{run_id}'")
     client.set_registered_model_alias(name, "champion", version.version)
-    save_json({**metrics, "model_version": version.version}, CHAMPION_FILE)
+    save_json({**metrics, "model": best["model"], "model_version": version.version}, CHAMPION_FILE)
     print(f"QUALITY GATE PASSED: {name} v{version.version} is now @champion")
 
 

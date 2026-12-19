@@ -1,0 +1,129 @@
+name: Train (branch train → PR to main)
+
+# Push to the `train` branch → train the model → if it passes the quality gate, open a PR
+# to main with a comment comparing the new model with the current champion.
+
+on:
+  push:
+    branches: [train]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: write        # commit the new champion metrics to the train branch
+  pull-requests: write   # open the PR and post the comparison comment
+
+concurrency:
+  group: training            # shared with retrain.yml: one job at a time writes mlflow.db on S3
+  cancel-in-progress: false
+
+env:   # repo variables (Settings → Secrets and variables → Actions → Variables)
+  S3_BUCKET: ${{ vars.S3_BUCKET }}
+  AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION }}
+  MLFLOW_DB: s3://${{ vars.S3_BUCKET }}/mlflow/mlflow.db
+  MLFLOW_ARTIFACT_ROOT: s3://${{ vars.S3_BUCKET }}/mlflow/artifacts
+  FEEDBACK_URI: s3://${{ vars.S3_BUCKET }}/feedback/labeled.csv
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # needed to read the champion from origin/main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: pytest -q
+
+      - name: Use the champion from main as the baseline
+        run: |
+          mkdir -p reports
+          if git show origin/main:reports/champion.json > "$RUNNER_TEMP/previous_champion.json" 2>/dev/null; then
+            cp "$RUNNER_TEMP/previous_champion.json" reports/champion.json
+          else
+            rm -f "$RUNNER_TEMP/previous_champion.json" reports/champion.json
+            echo "No champion on main yet: the gate accepts the first model." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Configure S3 (fail fast if the bucket is not set up)
+        run: |
+          if [ -z "$S3_BUCKET" ]; then
+            echo "::error::Set the S3_BUCKET repository variable (see README, Automatic retraining setup)"
+            exit 1
+          fi
+          dvc remote modify --local storage url "s3://$S3_BUCKET/dvc"
+
+      - name: Restore MLflow history from S3 (the runner starts empty)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: aws s3 cp "$MLFLOW_DB" mlflow.db || echo "No MLflow history yet, first run"
+
+      - name: Train and evaluate (Kaggle + labeled production data → … → Optuna → quality gate)
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: dvc repro --force
+
+      - name: Version the data and model (DVC → S3)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: dvc push
+
+      - name: Save MLflow history to S3 (also for runs that failed the gate)
+        if: always() && hashFiles('mlflow.db') != ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: aws s3 cp mlflow.db "$MLFLOW_DB"
+
+      - name: Upload model and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-${{ github.sha }}
+          path: |
+            models/
+            reports/
+          if-no-files-found: ignore
+
+      - name: Commit the new champion metrics to train
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/champion.json reports/metrics.json reports/model_comparison.csv dvc.lock
+          git commit -m "chore: champion candidate from training run ${GITHUB_SHA::7}" || echo "nothing to commit"
+          git pull --rebase origin train
+          git push origin HEAD:train
+
+      - name: Open the PR and post the comparison
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python -m scripts.compare_models "$RUNNER_TEMP/previous_champion.json" \
+            reports/champion.json reports/best_params.json "$RUNNER_TEMP/comparison.md"
+          cat "$RUNNER_TEMP/comparison.md" >> "$GITHUB_STEP_SUMMARY"
+
+          pr=$(gh pr list --head train --base main --state open --json number --jq '.[0].number')
+          if [ -z "$pr" ]; then
+            gh pr create --base main --head train \
+              --title "Promote new champion model" \
+              --body "Opened by the **Train** workflow: the model trained on \`train\` passed the quality gate. The comparison with the current champion is in the comments. The trained model is in the run's \`model-<sha>\` artifact."
+            pr=$(gh pr list --head train --base main --state open --json number --jq '.[0].number')
+          fi
+          gh pr comment "$pr" --body-file "$RUNNER_TEMP/comparison.md"
+
+      - name: Failure summary
+        if: failure()
+        run: echo "❌ Training failed (tests, pipeline or quality gate) - no PR opened, the current champion stays." >> "$GITHUB_STEP_SUMMARY"

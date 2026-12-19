@@ -7,6 +7,7 @@ from sklearn.model_selection import cross_validate
 from src.data import load_training
 from src.models import build_model
 from src.preprocess import load_params, save_json
+from src.tracking import setup_mlflow
 
 SCORING = ["roc_auc", "f1", "recall", "precision"]
 
@@ -16,8 +17,7 @@ def main():
     seed = params["seed"]
     X, y, pos_weight, cv = load_training(params)
 
-    mlflow.set_tracking_uri(params["mlflow"]["tracking_uri"])
-    mlflow.set_experiment("model-selection")
+    setup_mlflow(params, "model-selection")
 
     rows = []
     for name in params["model_selection"]["candidates"]:

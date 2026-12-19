@@ -112,3 +112,12 @@ def test_export_labeled_data_keeps_only_labeled_raw_rows(tmp_path, monkeypatch):
     assert list(labeled.columns) == RAW_FEATURES + ["Outcome"]
     assert labeled["Outcome"].tolist() == [1, 0]  # last feedback wins for id3
     assert (labeled["Insulin"] == 0).all()
+
+
+def test_export_skips_when_nothing_is_labeled(tmp_path, monkeypatch):
+    monkeypatch.setattr(drift_service, "LOG_DIR", tmp_path)
+    preds = synthetic_data(n=3).drop(columns="Outcome").assign(request_id=["a", "b", "c"], prediction=0)
+    preds.to_csv(tmp_path / "predictions.csv", index=False)
+    out = tmp_path / "labeled.csv"
+    assert drift_service.export_labeled_data(str(out)) == 0
+    assert not out.exists()  # an earlier export would be kept, not replaced by an empty file

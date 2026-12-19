@@ -1,0 +1,189 @@
+name: Retrain & Deploy (Continuous Training)
+
+on:
+  repository_dispatch:
+    types: [drift-detected]     # sent by monitoring/drift_service.py when a Grafana alert fires
+  workflow_dispatch:             # manual trigger from the Actions tab
+
+permissions:
+  contents: write   # commit the new champion metrics
+  packages: write
+
+concurrency:
+  group: training              # shared with train.yml: one job at a time writes mlflow.db on S3
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  # repo variables (Settings → Secrets and variables → Actions → Variables)
+  S3_BUCKET: ${{ vars.S3_BUCKET }}
+  AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION }}
+  MLFLOW_DB: s3://${{ vars.S3_BUCKET }}/mlflow/mlflow.db
+  MLFLOW_ARTIFACT_ROOT: s3://${{ vars.S3_BUCKET }}/mlflow/artifacts
+  FEEDBACK_URI: s3://${{ vars.S3_BUCKET }}/feedback/labeled.csv   # exported by the drift service
+
+jobs:
+  retrain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Alert that triggered this run
+        env:
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}   # passed as data, never as shell code
+        run: echo "Triggered by alert payload $PAYLOAD" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: pytest -q
+
+      - name: Configure S3 (fail fast if the bucket is not set up)
+        run: |
+          if [ -z "$S3_BUCKET" ]; then
+            echo "::error::Set the S3_BUCKET repository variable (see README, Automatic retraining setup)"
+            exit 1
+          fi
+          dvc remote modify --local storage url "s3://$S3_BUCKET/dvc"
+
+      - name: Restore MLflow history from S3 (the runner starts empty)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: aws s3 cp "$MLFLOW_DB" mlflow.db || echo "No MLflow history yet, first run"
+
+      - name: Run pipeline (Kaggle + labeled production data → … → Optuna → quality gate)
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          REQUIRE_CHAMPION: "1"   # gate must compare against the committed champion
+        run: dvc repro --force
+
+      - name: Version the data and model (DVC → S3)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: dvc push
+
+      - name: Save MLflow history to S3 (also for runs that failed the gate)
+        if: always() && hashFiles('mlflow.db') != ''
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: aws s3 cp mlflow.db "$MLFLOW_DB"
+
+      - name: Show metrics
+        run: |
+          dvc metrics show
+          echo '### Test metrics' >> "$GITHUB_STEP_SUMMARY"
+          cat reports/metrics.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: reports/
+
+      - name: Lowercase image name
+        run: |
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+          echo "IMAGE=${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/diabetes-api" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=sha
+
+      # Security gate: build locally, scan with Trivy, push only if no fixable CRITICAL/HIGH CVE
+      - name: Build API image for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: diabetes-api:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build drift-service image for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.monitor
+          load: true
+          tags: drift-service:scan
+          cache-from: type=gha,scope=monitor
+          cache-to: type=gha,mode=max,scope=monitor
+
+      - name: Trivy scan of the API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: diabetes-api:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy scan of the drift-service image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: drift-service:scan
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Commit new champion metrics
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/champion.json reports/metrics.json dvc.lock
+          git commit -m "chore: new champion model after drift retraining [skip ci]" || echo "nothing to commit"
+          git pull --rebase
+          git push
+
+      - name: Build and push new API image (deploy)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push drift-service image (new reference data)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.monitor
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/drift-service:latest
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/drift-service:sha-${{ github.sha }}
+          cache-from: type=gha,scope=monitor
+          cache-to: type=gha,mode=max,scope=monitor
+
+      - name: Failure summary
+        if: failure()
+        run: echo "❌ Retraining failed (tests, pipeline or quality gate). The current model stays in production." >> "$GITHUB_STEP_SUMMARY"

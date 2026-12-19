@@ -62,6 +62,15 @@ def load_imputer() -> dict:
     return load_json(IMPUTER_PATH)
 
 
+def join_feedback(preds: pd.DataFrame) -> pd.DataFrame:
+    """Add the true label from /feedback to each prediction (NaN when not labeled yet)."""
+    fb_file = LOG_DIR / "feedback.csv"
+    if not fb_file.exists():
+        return preds.assign(true_label=pd.NA)
+    feedback = pd.read_csv(fb_file).drop_duplicates("request_id", keep="last")
+    return preds.merge(feedback[["request_id", "true_label"]], on="request_id", how="left")
+
+
 def load_window(window_size: int) -> pd.DataFrame | None:
     """Latest requests, preprocessed like the training data, joined with any feedback."""
     pred_file = LOG_DIR / "predictions.csv"
@@ -69,13 +78,20 @@ def load_window(window_size: int) -> pd.DataFrame | None:
         return None
     preds = pd.read_csv(pred_file).tail(window_size)
     preds[RAW_FEATURES] = apply_imputer(zeros_to_nan(preds[RAW_FEATURES]), load_imputer())
-    fb_file = LOG_DIR / "feedback.csv"
-    if fb_file.exists():
-        feedback = pd.read_csv(fb_file).drop_duplicates("request_id", keep="last")
-        preds = preds.merge(feedback[["request_id", "true_label"]], on="request_id", how="left")
-    else:
-        preds["true_label"] = pd.NA
-    return preds
+    return join_feedback(preds)
+
+
+def export_labeled_data(uri: str) -> int:
+    """Write every labeled prediction (raw features + Outcome, Kaggle schema) to uri (S3 or local)."""
+    pred_file = LOG_DIR / "predictions.csv"
+    if not pred_file.exists():
+        return 0
+    labeled = join_feedback(pd.read_csv(pred_file)).dropna(subset=["true_label"])
+    if labeled.empty:  # never replace an earlier export with an empty file
+        return 0
+    labeled = labeled[RAW_FEATURES].assign(**{TARGET: labeled["true_label"].astype(int)})
+    labeled.to_csv(uri, index=False)
+    return len(labeled)
 
 
 def run_drift(reference: pd.DataFrame, current: pd.DataFrame, p_threshold: float):
@@ -161,10 +177,21 @@ def trigger_retraining(reason: str) -> dict:
     if wait > 0:
         return {"triggered": False, "reason": f"cooldown active ({int(wait)}s left)"}
 
+    # Share the labeled production data with the retrain job (it appends it to the raw data)
+    feedback_uri = os.getenv("FEEDBACK_URI")
+    try:
+        labeled_rows = export_labeled_data(feedback_uri) if feedback_uri else 0
+    except Exception as exc:  # an S3 problem must not block retraining
+        print(f"[alert] labeled data export failed: {exc!r}")
+        labeled_rows = 0
+
     response = httpx.post(
         f"https://api.github.com/repos/{repo}/dispatches",
         headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
-        json={"event_type": "drift-detected", "client_payload": {"reason": reason}},
+        json={
+            "event_type": "drift-detected",
+            "client_payload": {"reason": reason, "labeled_rows": labeled_rows},
+        },
         timeout=10,
     )
     response.raise_for_status()

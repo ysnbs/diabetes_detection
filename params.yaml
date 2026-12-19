@@ -1,7 +1,7 @@
 seed: 42
 
 data:
-  kaggle_dataset: uciml/pima-indians-diabetes-database
+  kaggle_dataset: saurabh00007/diabetescsv   # same 768-row Pima data; uciml/pima-indians-diabetes-database is now restricted on Kaggle (403)
   raw_path: data/raw/diabetes.csv
   train_path: data/processed/train.csv
   test_path: data/processed/test.csv
