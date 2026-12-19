@@ -1,0 +1,252 @@
+schema: '2.0'
+stages:
+  download:
+    cmd: python -m src.download
+    deps:
+    - path: src/download.py
+      hash: md5
+      md5: bf7209072dcfe0dcc4fd469f61978228
+      size: 1361
+    params:
+      params.yaml:
+        data.kaggle_dataset: saurabh00007/diabetescsv
+    outs:
+    - path: data/raw/diabetes.csv
+      hash: md5
+      md5: f2906818eda8fcfc8f8416557ab1e6df
+      size: 23873
+  clean:
+    cmd: python -m src.clean
+    deps:
+    - path: data/raw/diabetes.csv
+      hash: md5
+      md5: f2906818eda8fcfc8f8416557ab1e6df
+      size: 23873
+    - path: src/clean.py
+      hash: md5
+      md5: d2e6b5bdd6e6a654d7c21b014deed5a5
+      size: 1789
+    - path: src/preprocess.py
+      hash: md5
+      md5: f1cd1029998645d331f09c4f4df295b5
+      size: 2348
+    params:
+      params.yaml:
+        data:
+          kaggle_dataset: saurabh00007/diabetescsv
+          raw_path: data/raw/diabetes.csv
+          train_path: data/processed/train.csv
+          test_path: data/processed/test.csv
+          target: Outcome
+          test_size: 0.2
+        seed: 42
+    outs:
+    - path: data/processed/test.csv
+      hash: md5
+      md5: 9d5bbc02f8e818ca6c5ec59b35abf8a0
+      size: 6465
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 0658a021a540d4a7d9e7a4bbf9a7620d
+      size: 25266
+    - path: models/imputer.json
+      hash: md5
+      md5: 0c46d7327f601085e59ad2aaac321630
+      size: 718
+  features:
+    cmd: python -m src.features
+    deps:
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 0658a021a540d4a7d9e7a4bbf9a7620d
+      size: 25266
+    - path: src/features.py
+      hash: md5
+      md5: 2886fe84f0ff08d3b552cabff3c4558a
+      size: 2680
+    - path: src/preprocess.py
+      hash: md5
+      md5: f1cd1029998645d331f09c4f4df295b5
+      size: 2348
+    params:
+      params.yaml:
+        features:
+          mi_top_k: 5
+          boruta_max_iter: 100
+        seed: 42
+    outs:
+    - path: models/selected_features.json
+      hash: md5
+      md5: 2c60ff67707385cc88c02367b3979101
+      size: 195
+    - path: reports/boruta.csv
+      hash: md5
+      md5: db4882ba371569c5135ad12590fd2134
+      size: 316
+    - path: reports/mi_scores.csv
+      hash: md5
+      md5: 4821a076bc6dc746158d993dc46bd5f2
+      size: 415
+    - path: reports/mi_scores.png
+      hash: md5
+      md5: ca18fe3c3099f42e1aaccacfebad416c
+      size: 25892
+  select_model:
+    cmd: python -m src.select_model
+    deps:
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 0658a021a540d4a7d9e7a4bbf9a7620d
+      size: 25266
+    - path: models/selected_features.json
+      hash: md5
+      md5: 2c60ff67707385cc88c02367b3979101
+      size: 195
+    - path: src/data.py
+      hash: md5
+      md5: 2dc45b985b5f4d043e2f98c2bcba8bcb
+      size: 814
+    - path: src/models.py
+      hash: md5
+      md5: 4884e558aa2931404b203d1c23bbb7b1
+      size: 2847
+    - path: src/preprocess.py
+      hash: md5
+      md5: f1cd1029998645d331f09c4f4df295b5
+      size: 2348
+    - path: src/select_model.py
+      hash: md5
+      md5: 50cb9f5daf65592d4a341279449d8526
+      size: 1593
+    params:
+      params.yaml:
+        mlflow:
+          tracking_uri: sqlite:///mlflow.db
+          model_name: diabetes-model
+        model_selection:
+          cv_folds: 5
+          candidates:
+          - logreg
+          - random_forest
+          - xgboost
+          - lightgbm
+        seed: 42
+    outs:
+    - path: reports/best_model.json
+      hash: md5
+      md5: 99a61ceca05e496a5688e4b7cefc4aa7
+      size: 62
+    - path: reports/model_comparison.csv
+      hash: md5
+      md5: 3149f26a3658c48da3940f7cca836ca9
+      size: 377
+  tune:
+    cmd: python -m src.tune
+    deps:
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 0658a021a540d4a7d9e7a4bbf9a7620d
+      size: 25266
+    - path: models/imputer.json
+      hash: md5
+      md5: 0c46d7327f601085e59ad2aaac321630
+      size: 718
+    - path: models/selected_features.json
+      hash: md5
+      md5: 2c60ff67707385cc88c02367b3979101
+      size: 195
+    - path: reports/best_model.json
+      hash: md5
+      md5: 99a61ceca05e496a5688e4b7cefc4aa7
+      size: 62
+    - path: src/data.py
+      hash: md5
+      md5: 2dc45b985b5f4d043e2f98c2bcba8bcb
+      size: 814
+    - path: src/models.py
+      hash: md5
+      md5: 4884e558aa2931404b203d1c23bbb7b1
+      size: 2847
+    - path: src/preprocess.py
+      hash: md5
+      md5: f1cd1029998645d331f09c4f4df295b5
+      size: 2348
+    - path: src/tune.py
+      hash: md5
+      md5: dd57521ad98806220be4f38145b4b84d
+      size: 3597
+    params:
+      params.yaml:
+        mlflow:
+          tracking_uri: sqlite:///mlflow.db
+          model_name: diabetes-model
+        model_selection:
+          cv_folds: 5
+          candidates:
+          - logreg
+          - random_forest
+          - xgboost
+          - lightgbm
+        seed: 42
+        tuning:
+          n_trials: 50
+    outs:
+    - path: models/model.joblib
+      hash: md5
+      md5: 409f6e74b2c55ad9113f63151a741f00
+      size: 2097
+    - path: reports/best_params.json
+      hash: md5
+      md5: e4017113e9ec85860cf7bd63feb86a36
+      size: 169
+  evaluate:
+    cmd: python -m src.evaluate
+    deps:
+    - path: data/processed/test.csv
+      hash: md5
+      md5: 9d5bbc02f8e818ca6c5ec59b35abf8a0
+      size: 6465
+    - path: models/model.joblib
+      hash: md5
+      md5: 409f6e74b2c55ad9113f63151a741f00
+      size: 2097
+    - path: models/selected_features.json
+      hash: md5
+      md5: 2c60ff67707385cc88c02367b3979101
+      size: 195
+    - path: reports/best_params.json
+      hash: md5
+      md5: e4017113e9ec85860cf7bd63feb86a36
+      size: 169
+    - path: src/data.py
+      hash: md5
+      md5: 2dc45b985b5f4d043e2f98c2bcba8bcb
+      size: 814
+    - path: src/evaluate.py
+      hash: md5
+      md5: 4b6fe21321a0b688ab8a653a724d1da5
+      size: 3820
+    - path: src/preprocess.py
+      hash: md5
+      md5: f1cd1029998645d331f09c4f4df295b5
+      size: 2348
+    params:
+      params.yaml:
+        evaluate:
+          gate_tolerance: 0.02
+        mlflow:
+          tracking_uri: sqlite:///mlflow.db
+          model_name: diabetes-model
+    outs:
+    - path: data/processed/reference.csv
+      hash: md5
+      md5: 04d28530d91e9587a7868794cc9a2211
+      size: 6784
+    - path: reports/evaluation.png
+      hash: md5
+      md5: bd162f63add70b6f01a1860006208737
+      size: 27786
+    - path: reports/metrics.json
+      hash: md5
+      md5: 6b86d6c907183f25f2d834008784e269
+      size: 157
