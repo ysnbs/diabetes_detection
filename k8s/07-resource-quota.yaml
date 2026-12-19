@@ -1,0 +1,24 @@
+# Cap what the whole namespace can consume, and give defaults to any container without limits.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: diabetes-mlops-quota
+  namespace: diabetes-mlops
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 2Gi
+    limits.cpu: "4"
+    limits.memory: 4Gi
+    pods: "10"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: default-limits
+  namespace: diabetes-mlops
+spec:
+  limits:
+    - type: Container
+      default: {cpu: 500m, memory: 512Mi}
+      defaultRequest: {cpu: 100m, memory: 128Mi}

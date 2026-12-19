@@ -1,0 +1,12 @@
+# Shared prediction logs (API writes, drift service reads). Single-node clusters
+# (minikube / kind / docker-desktop) can share a ReadWriteOnce volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prediction-logs
+  namespace: diabetes-mlops
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

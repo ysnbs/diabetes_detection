@@ -1,0 +1,53 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: drift-service
+  namespace: diabetes-mlops
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: drift-service}
+  template:
+    metadata:
+      labels: {app: drift-service}
+    spec:
+      serviceAccountName: drift-service
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: drift-service
+          image: ghcr.io/OWNER/drift-service:latest
+          ports: [{containerPort: 8001}]
+          envFrom:
+            - secretRef: {name: drift-service-secrets}   # created by the SealedSecret controller
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          readinessProbe:
+            httpGet: {path: /health, port: 8001}
+            initialDelaySeconds: 10
+          volumeMounts:
+            - {name: logs, mountPath: /app/logs, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: logs
+          persistentVolumeClaim: {claimName: prediction-logs}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: drift-service
+  namespace: diabetes-mlops
+spec:
+  selector: {app: drift-service}
+  ports: [{port: 8001, targetPort: 8001}]
